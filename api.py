@@ -1,4 +1,3 @@
-
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -8,9 +7,10 @@ from database import (
     get_all_conversations,
     get_conversation,
     get_messages,
-    delete_conversation
+    delete_conversation,
+    register_user,
+    login_user
 )
-
 
 from rag import (
     retrieve_context,
@@ -47,8 +47,19 @@ app.add_middleware(
 
 
 # ==========================================
-# REQUEST MODEL
+# REQUEST MODELS
 # ==========================================
+
+class RegisterRequest(BaseModel):
+    name: str
+    email: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
 
 class QuestionRequest(BaseModel):
     question: str
@@ -57,6 +68,8 @@ class QuestionRequest(BaseModel):
 class ChatRequest(BaseModel):
     session_id: str
     message: str
+    user_id: str = "user_001"
+
 
 def validate_question(question):
 
@@ -69,6 +82,61 @@ def validate_question(question):
         )
 
     return question
+
+
+# ==========================================
+# AUTHENTICATION ROUTES
+# ==========================================
+
+@app.post("/register")
+def register(request: RegisterRequest):
+
+    if (
+        not request.name.strip()
+        or not request.email.strip()
+        or len(request.password) < 4
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Valid name, email, and password (min 4 characters) required."
+        )
+
+    user = register_user(
+        request.name,
+        request.email,
+        request.password
+    )
+
+    if user is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Email is already registered."
+        )
+
+    return {
+        "message": "Registration successful.",
+        "user": user
+    }
+
+
+@app.post("/login")
+def login(request: LoginRequest):
+
+    user = login_user(
+        request.email,
+        request.password
+    )
+
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid email or password."
+        )
+
+    return {
+        "message": "Login successful.",
+        "user": user
+    }
 
 
 # ==========================================
@@ -170,7 +238,7 @@ def get_video_result(question):
 
 
 # ==========================================
-# HOME ROUTE
+# HOME & HEALTH ROUTES
 # ==========================================
 
 @app.get("/")
@@ -182,10 +250,6 @@ def home():
         "video_chunks": video_collection.count()
     }
 
-
-# ==========================================
-# HEALTH CHECK
-# ==========================================
 
 @app.get("/health")
 def health():
@@ -255,6 +319,9 @@ def ask_all(request: QuestionRequest):
     }
 
 
+# ==========================================
+# CHAT API
+# ==========================================
 
 @app.post("/chat")
 def chat(request: ChatRequest):
@@ -270,7 +337,8 @@ def chat(request: ChatRequest):
     try:
         reply, suggestions = chat_reply(
             request.session_id,
-            message
+            message,
+            user_id=request.user_id
         )
     except Exception as error:
         print(f"Chat error: {error}")
@@ -284,8 +352,6 @@ def chat(request: ChatRequest):
         "reply": reply,
         "suggestions": suggestions
     }
-
-
 
 
 # ==========================================
@@ -302,10 +368,6 @@ def list_conversations():
         "conversations": conversations
     }
 
-
-# ==========================================
-# GET SINGLE CONVERSATION
-# ==========================================
 
 @app.get("/conversations/{session_id}")
 def get_chat_history(session_id: str):
@@ -325,10 +387,6 @@ def get_chat_history(session_id: str):
         "messages": messages
     }
 
-
-# ==========================================
-# DELETE CONVERSATION
-# ==========================================
 
 @app.delete("/conversations/{session_id}")
 def remove_conversation(session_id: str):

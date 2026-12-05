@@ -1,4 +1,5 @@
-
+import hashlib
+import secrets
 import sqlite3
 from pathlib import Path
 from datetime import datetime, timezone
@@ -26,6 +27,16 @@ def get_connection():
 def init_db():
 
     with get_connection() as connection:
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                user_id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
 
         connection.execute("""
             CREATE TABLE IF NOT EXISTS conversations (
@@ -57,9 +68,6 @@ def init_db():
             ON messages(session_id, id)
         """)
 
-
-
-
         connection.execute("""
             CREATE TABLE IF NOT EXISTS user_memories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -77,6 +85,81 @@ def init_db():
             ON user_memories(user_id)
         """)
 
+
+# ==========================================
+# USER AUTHENTICATION
+# ==========================================
+
+def _hash_password(password: str, salt: str = None) -> str:
+    if salt is None:
+        salt = secrets.token_hex(16)
+    hashed = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        salt.encode("utf-8"),
+        100_000
+    ).hex()
+    return f"{salt}${hashed}"
+
+
+def _verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        salt, _ = stored_hash.split("$", 1)
+        return _hash_password(password, salt) == stored_hash
+    except ValueError:
+        return False
+
+
+def register_user(name: str, email: str, password: str):
+    email = email.strip().lower()
+    name = name.strip()
+    now = datetime.now(timezone.utc).isoformat()
+    user_id = f"user_{secrets.token_hex(6)}"
+
+    with get_connection() as connection:
+        existing = connection.execute(
+            "SELECT user_id FROM users WHERE email = ?",
+            (email,)
+        ).fetchone()
+
+        if existing:
+            return None
+
+        connection.execute("""
+            INSERT INTO users (
+                user_id,
+                name,
+                email,
+                password_hash,
+                created_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+        """, (user_id, name, email, _hash_password(password), now))
+
+    return {
+        "user_id": user_id,
+        "name": name,
+        "email": email
+    }
+
+
+def login_user(email: str, password: str):
+    email = email.strip().lower()
+
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT user_id, name, email, password_hash FROM users WHERE email = ?",
+            (email,)
+        ).fetchone()
+
+    if not row or not _verify_password(password, row["password_hash"]):
+        return None
+
+    return {
+        "user_id": row["user_id"],
+        "name": row["name"],
+        "email": row["email"]
+    }
 
 
 # ==========================================
@@ -219,15 +302,6 @@ def get_all_conversations(limit=50):
 
 
 # ==========================================
-# INITIALIZE DATABASE
-# ==========================================
-
-init_db()
-
-
-
-
-# ==========================================
 # DELETE CONVERSATION
 # ==========================================
 
@@ -241,15 +315,6 @@ def delete_conversation(session_id):
         """, (session_id,))
 
         return cursor.rowcount > 0
-
-
-
-
-
-
-# ==========================================
-# SAVE USER MEMORY
-# ==========================================
 
 
 # ==========================================
@@ -291,9 +356,6 @@ def save_memory(user_id, memory, category="general"):
         return cursor.lastrowid
 
 
-
-
-
 # ==========================================
 # GET USER MEMORIES
 # ==========================================
@@ -310,7 +372,6 @@ def get_user_memories(user_id):
         """, (user_id,)).fetchall()
 
         return [dict(row) for row in rows]
-
 
 
 # ==========================================
@@ -334,8 +395,6 @@ def update_memory(memory_id, user_id, new_memory, category=None):
         return cursor.rowcount > 0
 
 
-
-
 # ==========================================
 # DELETE USER MEMORY
 # ==========================================
@@ -350,3 +409,10 @@ def delete_memory(memory_id, user_id):
         """, (memory_id, user_id))
 
         return cursor.rowcount > 0
+
+
+# ==========================================
+# INITIALIZE DATABASE
+# ==========================================
+
+init_db()
